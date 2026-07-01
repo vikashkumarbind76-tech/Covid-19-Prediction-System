@@ -18,6 +18,24 @@ def _get_matplotlib():
 BASE_DIR  = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR  = os.path.dirname(BASE_DIR)
 
+# Load local .env file if present
+dotenv_path = os.path.join(ROOT_DIR, ".env")
+if os.path.exists(dotenv_path):
+    try:
+        with open(dotenv_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip().strip("'\"")
+                    # Set the environment variable if not already set by the environment
+                    if key not in os.environ:
+                        os.environ[key] = val
+    except Exception as e:
+        import sys
+        print(f"[Dotenv Loader] Warning: Failed to parse .env file: {e}", file=sys.stderr)
+
 # ── Supabase / PostgreSQL support ──────────────────────────────────────────
 # Set DATABASE_URL env var to your Supabase connection string to enable Postgres.
 # Without it, the app falls back to local SQLite (great for development).
