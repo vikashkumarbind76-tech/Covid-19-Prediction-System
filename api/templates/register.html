@@ -185,6 +185,54 @@
         font-size: 13px;
         font-weight: 700;
       }
+      .btn-google {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        width: 100%;
+        padding: 13px 20px;
+        border: 1px solid rgba(255, 255, 255, 0.15);
+        border-radius: 14px;
+        cursor: pointer;
+        font-family: 'Sora', sans-serif;
+        font-size: 15px;
+        font-weight: 800;
+        background: transparent;
+        color: var(--text);
+        text-decoration: none;
+        transition: all 0.2s ease;
+        margin-top: 16px;
+      }
+      .btn-google:hover {
+        background: rgba(255, 255, 255, 0.05);
+        border-color: rgba(255, 255, 255, 0.35);
+        box-shadow: 0 0 20px rgba(255, 255, 255, 0.1);
+        transform: translateY(-2px);
+      }
+      .divider {
+        display: flex;
+        align-items: center;
+        margin: 20px 0;
+        color: var(--muted);
+        font-size: 11px;
+        text-transform: uppercase;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+      }
+      .divider::before,
+      .divider::after {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: rgba(255, 255, 255, 0.08);
+      }
+      .divider::before {
+        margin-right: 12px;
+      }
+      .divider::after {
+        margin-left: 12px;
+      }
     </style>
   </head>
   <body>
@@ -271,6 +319,12 @@
           <i class="fa-solid fa-right-to-bracket" style="margin-right: 8px"></i>Create Account
         </button>
       </form>
+
+      <div class="divider">or</div>
+
+      <a class="btn-google" href="/login/google">
+        <i class="fa-brands fa-google" style="color: #4285F4; font-size: 16px;"></i>Continue with Google
+      </a>
 
       <div class="row">
         <a class="link" href="/login"

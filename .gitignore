@@ -49,3 +49,5 @@ Covid_data.csv
 # Local SQLite databases
 predictions.db
 covid_health.db
+
+.vercel

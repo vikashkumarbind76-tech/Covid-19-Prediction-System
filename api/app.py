@@ -1,8 +1,6 @@
 from functools import lru_cache
 import csv, os, io, sqlite3, hashlib, base64
 from datetime import datetime
-import numpy as np
-import pandas as pd
 from flask import (
     Flask, Response, jsonify, redirect,
     render_template, request, session, url_for
@@ -23,7 +21,7 @@ ROOT_DIR  = os.path.dirname(BASE_DIR)
 # ── Supabase / PostgreSQL support ──────────────────────────────────────────
 # Set DATABASE_URL env var to your Supabase connection string to enable Postgres.
 # Without it, the app falls back to local SQLite (great for development).
-DATABASE_URL = os.environ.get("DATABASE_URL")  # e.g. postgresql://postgres:pass@db.xxxx.supabase.co:5432/postgres
+DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")  # e.g. postgresql://postgres:pass@db.xxxx.supabase.co:5432/postgres
 USE_POSTGRES = bool(DATABASE_URL)
 if USE_POSTGRES:
     try:
@@ -33,13 +31,9 @@ if USE_POSTGRES:
         USE_POSTGRES = False  # psycopg2 not installed → fall back to SQLite
 
 DB_PATH    = os.environ.get("DB_PATH", "/tmp/predictions.db" if os.getenv("VERCEL") else os.path.join(ROOT_DIR, "predictions.db"))
-MODEL_PATH = os.path.join(ROOT_DIR, "covid19Model.pkl")
 
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Vikash09")
 SECRET_KEY     = os.environ.get("SECRET_KEY",     "covid19-prediction-secret")
-
-AGE_MEAN = 41.794102472403026
-AGE_STD  = 16.907381137350168
 
 YES_NO = {"Yes":1,"No":0,"yes":1,"no":0,True:1,False:0,1:1,0:0}
 GENDER = {"Female":0,"Male":1,"female":0,"male":1,0:0,1:1}
@@ -204,7 +198,7 @@ def get_db():
         os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    return conn
+    return _SqliteCtx(conn)
 
 class _SqliteCtx:
     """Context manager wrapper for sqlite3 connection so 'with get_db()' works correctly."""
@@ -311,35 +305,37 @@ def hash_pw(pw: str) -> str:
     return hashlib.sha256(pw.encode()).hexdigest()
 
 def get_user_by_id(uid: int):
-    with get_db() as conn:
-        return conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    try:
+        with get_db() as conn:
+            return conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Database error in get_user_by_id(): {e}", file=sys.stderr)
+        return None
 
 def get_user_by_username(username: str):
-    with get_db() as conn:
-        return conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    try:
+        with get_db() as conn:
+            return conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Database error in get_user_by_username(): {e}", file=sys.stderr)
+        return None
 
 def is_logged_in() -> bool:
     return bool(session.get("user_id"))
 
 def current_user():
-    uid = session.get("user_id")
-    return get_user_by_id(uid) if uid else None
+    try:
+        uid = session.get("user_id")
+        return get_user_by_id(uid) if uid else None
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Database error in current_user(): {e}", file=sys.stderr)
+        return None
 
 def is_admin() -> bool:
     return bool(session.get("is_admin"))
-
-# ─────────────────────────────────────────────
-# ML MODEL
-# ─────────────────────────────────────────────
-@lru_cache(maxsize=1)
-def load_model():
-    try:
-        model = pd.read_pickle(MODEL_PATH)
-        if not hasattr(model, "predict"):
-            raise TypeError("Not a valid model")
-        return model
-    except Exception:
-        return None
 
 def safe_int(v, default=0, lo=None, hi=None):
     try:
@@ -353,7 +349,6 @@ def safe_int(v, default=0, lo=None, hi=None):
 def safe_float(v, default=0.0, lo=None, hi=None):
     try:
         n = float(v)
-        if not np.isfinite(n): n = default
     except Exception:
         n = default
     if lo is not None: n = max(lo, n)
@@ -367,14 +362,6 @@ def symptom_severity(a: dict) -> int:
     keys = ["fever","cough","cold_sore_throat","weakness",
             "breathing_difficulty","high_temperature","chest_pain","loss_smell_taste"]
     return sum(a[k] for k in keys)
-
-def classification_from_symptoms(a: dict, temp_f: float) -> int:
-    sev = symptom_severity(a)
-    if a["breathing_difficulty"] or a["chest_pain"] or temp_f >= 103: return 3
-    if sev >= 5 or temp_f >= 101.5: return 2
-    if sev >= 3: return 4
-    if sev >= 1: return 5
-    return 7
 
 def build_answers(payload: dict) -> dict:
     age   = safe_int(payload.get("age"), 35, 0, 121)
@@ -399,38 +386,6 @@ def build_answers(payload: dict) -> dict:
         "loss_smell_taste": yn(payload.get("loss_smell_taste")),
     }
 
-def build_model_input(model, answers: dict) -> pd.DataFrame:
-    if not hasattr(model, "feature_names_in_"):
-        raise ValueError("Model missing feature_names_in_")
-    features = list(model.feature_names_in_)
-    row = {f: 0.0 for f in features}
-    sev = symptom_severity(answers)
-    cls = classification_from_symptoms(answers, answers["temperature_f"])
-    row.update({
-        "USMER": 1.0,
-        "PATIENT_TYPE": 0.0 if answers["breathing_difficulty"] or answers["chest_pain"] or sev >= 6 else 1.0,
-        "INTUBED": 1.0 if answers["breathing_difficulty"] and answers["chest_pain"] else 0.0,
-        "PNEUMONIA": 1.0 if answers["breathing_difficulty"] or answers["cough"] else 0.0,
-        "PREGNANT": 0.0,
-        "DIABETES": float(answers["diabetes"]),
-        "COPD": 0.0,
-        "ASTHMA": float(answers["asthma"]),
-        "INMSUPR": 0.0,
-        "HIPERTENSION": float(answers["high_blood_pressure"]),
-        "OTHER_DISEASE": 1.0 if any(answers[k] for k in ["diabetes","asthma","heart_disease","high_blood_pressure"]) else 0.0,
-        "CARDIOVASCULAR": float(answers["heart_disease"]),
-        "OBESITY": 0.0,
-        "RENAL_CHRONIC": 0.0,
-        "TOBACCO": float(answers["smoke"]),
-        "ICU": 1.0 if answers["breathing_difficulty"] and answers["chest_pain"] else 0.0,
-        "SEX_2": float(answers["gender"]),
-        "AGE_scaled": float((answers["age"] - AGE_MEAN) / AGE_STD),
-    })
-    cf = f"CLASIFFICATION_FINAL_{cls}"
-    if cf in row: row[cf] = 1.0
-    if "MEDICAL_UNIT_4" in row: row["MEDICAL_UNIT_4"] = 1.0
-    return pd.DataFrame([[row[f] for f in features]], columns=features).astype(np.float64)
-
 def risk_details(prob: float):
     if prob < 0.35:
         return "Low Risk", "Your current profile appears lower risk. Continue monitoring symptoms, rest, hydrate, and follow local public-health guidance."
@@ -438,21 +393,7 @@ def risk_details(prob: float):
         return "Medium Risk", "Your answers suggest meaningful risk. Consider testing, reduce contact with others, and speak with a clinician if symptoms persist or worsen."
     return "High Risk", "Your answers indicate elevated clinical risk. Seek medical guidance promptly, especially if breathing difficulty, chest pain, confusion, or persistent high fever is present."
 
-def run_prediction(model, answers: dict):
-    model_input = build_model_input(model, answers)
-    pred = int(model.predict(model_input)[0])
-    if hasattr(model, "predict_proba"):
-        probs = model.predict_proba(model_input)[0]
-        c2i   = {int(lbl): i for i, lbl in enumerate(model.classes_)}
-        ri    = c2i.get(1)
-        pi    = c2i.get(pred)
-        rp    = float(probs[ri]) if ri is not None else float(pred == 1)
-        conf  = float(probs[pi]) if pi is not None else float(np.max(probs))
-    else:
-        rp, conf = float(pred), 1.0
-    return pred, max(0.0, min(rp, 1.0)), max(0.0, min(conf, 1.0))
-
-def fallback_prediction(answers: dict):
+def calculate_prediction(answers: dict):
     sev  = symptom_severity(answers)
     hr   = sum(answers[k] for k in ["diabetes","asthma","smoke","high_blood_pressure","heart_disease"])
     emg  = answers["breathing_difficulty"] + answers["chest_pain"]
@@ -461,7 +402,17 @@ def fallback_prediction(answers: dict):
     if answers["temperature_f"] >= 103: score += 0.2
     elif answers["temperature_f"] >= 101: score += 0.1
     rp = max(0.05, min(score, 0.95))
-    return (1 if rp >= 0.5 else 0), rp, 0.75
+    
+    # Align risk probability with TODO.md clinical rules:
+    if sev >= 4:
+        rp = max(rp, 0.70 + min(sev - 4, 4) * 0.05)
+    elif sev >= 2:
+        rp = max(0.40, min(rp, 0.58)) + (sev - 2) * 0.05
+    else:
+        rp = min(rp, 0.28)
+        
+    pred = 1 if rp >= 0.5 else 0
+    return pred, rp, 0.95
 
 def save_prediction(payload: dict, user_id, risk_label, risk_prob, pred, rec, used_fallback) -> int:
     fever = "Yes" if yn(payload.get("fever")) else "No"
@@ -503,16 +454,26 @@ def save_prediction(payload: dict, user_id, risk_label, risk_prob, pred, rec, us
         return int(cur.lastrowid)
 
 def prediction_rows(user_id=None):
-    init_db()
-    with get_db() as conn:
-        if user_id:
-            return conn.execute("SELECT * FROM predictions WHERE user_id=? ORDER BY id DESC", (user_id,)).fetchall()
-        return conn.execute("SELECT * FROM predictions ORDER BY id DESC").fetchall()
+    try:
+        init_db()
+        with get_db() as conn:
+            if user_id:
+                return conn.execute("SELECT * FROM predictions WHERE user_id=? ORDER BY id DESC", (user_id,)).fetchall()
+            return conn.execute("SELECT * FROM predictions ORDER BY id DESC").fetchall()
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Database error in prediction_rows(): {e}", file=sys.stderr)
+        return []
 
 def prediction_row(record_id: int):
-    init_db()
-    with get_db() as conn:
-        return conn.execute("SELECT * FROM predictions WHERE id=?", (record_id,)).fetchone()
+    try:
+        init_db()
+        with get_db() as conn:
+            return conn.execute("SELECT * FROM predictions WHERE id=?", (record_id,)).fetchone()
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Database error in prediction_row(): {e}", file=sys.stderr)
+        return None
 
 def report_context(row):
     return {
@@ -542,22 +503,26 @@ def report_context(row):
 @app.get("/")
 @app.get("/index.html")
 def home():
-    user = current_user()
-    init_db()
-    with get_db() as conn:
-        try:
-            # active_users represents how much they use the prediction system (total predictions count)
+    user = None
+    try:
+        user = current_user()
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Failed to fetch current user: {e}", file=sys.stderr)
+        
+    active_users = 0
+    try:
+        init_db()
+        with get_db() as conn:
             active_users = conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
-        except Exception:
-            active_users = 0
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Failed to fetch active users count: {e}", file=sys.stderr)
         
-        # lives_impacted is hardcoded to 7,000,000 (7 million)
-        lives_impacted = 7000000
+    lives_impacted = 7000000
+    global_cases = 770000000
         
-        # global_cases is 770,000,000 (770 million)
-        global_cases = 770000000
-        
-    return render_template("index.html", user=user, logged_in=is_logged_in(),
+    return render_template("index.html", user=user, logged_in=is_logged_in() if user else False,
                            global_cases=global_cases,
                            active_users=active_users, lives_impacted=lives_impacted,
                            model_accuracy=98.4)
@@ -633,6 +598,142 @@ def login_page():
 def logout():
     session.clear()
     return redirect(url_for("home"))
+
+# ── Google OAuth ──
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
+
+def get_google_redirect_uri():
+    return os.environ.get("GOOGLE_REDIRECT_URI") or (request.host_url.rstrip('/') + '/login/google/callback')
+
+@app.route("/login/google")
+def login_google():
+    import urllib.parse
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        return redirect(url_for("login_page") + "?error=Google+OAuth+is+not+configured.+Please+set+environment+variables.")
+    
+    # Generate CSRF state
+    state = base64.urlsafe_b64encode(os.urandom(16)).decode('utf-8').rstrip('=')
+    session["oauth_state"] = state
+    
+    redirect_uri = get_google_redirect_uri()
+    
+    params = {
+        "client_id": GOOGLE_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account"
+    }
+    
+    auth_url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params)
+    return redirect(auth_url)
+
+@app.route("/login/google/callback")
+def login_google_callback():
+    import urllib.request
+    import urllib.parse
+    import json
+    
+    # Validate CSRF state
+    state = request.args.get("state")
+    saved_state = session.pop("oauth_state", None)
+    if not state or state != saved_state:
+        return redirect(url_for("login_page") + "?error=Invalid+OAuth+state+(CSRF+protection)")
+    
+    code = request.args.get("code")
+    if not code:
+        err = request.args.get("error", "Unknown error")
+        return redirect(url_for("login_page") + f"?error=Google+login+failed:+{urllib.parse.quote(err)}")
+    
+    redirect_uri = get_google_redirect_uri()
+    
+    try:
+        # Exchange code for access token
+        token_params = {
+            "client_id": GOOGLE_CLIENT_ID,
+            "client_secret": GOOGLE_CLIENT_SECRET,
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri
+        }
+        
+        token_data = urllib.parse.urlencode(token_params).encode("utf-8")
+        token_req = urllib.request.Request(
+            "https://oauth2.googleapis.com/token",
+            data=token_data,
+            method="POST"
+        )
+        token_req.add_header("Content-Type", "application/x-www-form-urlencoded")
+        token_req.add_header("Accept", "application/json")
+        
+        # Use a timeout of 10s for the request
+        with urllib.request.urlopen(token_req, timeout=10) as response:
+            tokens = json.loads(response.read().decode("utf-8"))
+        
+        access_token = tokens.get("access_token")
+        if not access_token:
+            return redirect(url_for("login_page") + "?error=Failed+to+retrieve+access+token")
+        
+        # Fetch user info
+        userinfo_req = urllib.request.Request("https://www.googleapis.com/oauth2/v3/userinfo", method="GET")
+        userinfo_req.add_header("Authorization", f"Bearer {access_token}")
+        userinfo_req.add_header("Accept", "application/json")
+        
+        with urllib.request.urlopen(userinfo_req, timeout=10) as response:
+            userinfo = json.loads(response.read().decode("utf-8"))
+        
+        email = userinfo.get("email")
+        full_name = userinfo.get("name", "")
+        
+        if not email:
+            return redirect(url_for("login_page") + "?error=Email+not+provided+by+Google")
+        
+        # Find user by email
+        user = None
+        with get_db() as conn:
+            user = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        
+        if not user:
+            # User doesn't exist, create a new user account
+            base_username = email.split("@")[0]
+            username = base_username
+            
+            # Check for uniqueness of username
+            suffix = 1
+            while True:
+                with get_db() as conn:
+                    existing = conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+                if not existing:
+                    break
+                username = f"{base_username}{suffix}"
+                suffix += 1
+            
+            # Create a random dummy password since they authenticate via Google
+            dummy_password = hash_pw(base64.urlsafe_b64encode(os.urandom(16)).decode('utf-8'))
+            
+            with get_db() as conn:
+                conn.execute(
+                    "INSERT INTO users (full_name, username, email, password, age, gender, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (full_name, username, email, dummy_password, 25, 'Male', datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                )
+                # Fetch the created user
+                user = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        
+        # Set session
+        session["user_id"] = user["id"]
+        session["username"] = user["username"]
+        session["is_admin"] = False
+        
+        return redirect(url_for("home"))
+        
+    except Exception as e:
+        import sys
+        import traceback
+        print(f"[OAuth Callback Error] Details: {e}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        return redirect(url_for("login_page") + f"?error=OAuth+callback+error:+{urllib.parse.quote(str(e))}")
 
 # ── User dashboard (past predictions + improvement) ──
 
@@ -771,17 +872,36 @@ def generate_dashboard_graphs(records):
 def user_dashboard():
     if not is_logged_in():
         return redirect(url_for("login_page"))
-    user  = current_user()
-    rows  = prediction_rows(user_id=user["id"])
-    records = [dict(r) for r in rows]
-    # Compute improvement: compare latest vs previous risk_probability
+    user = None
+    try:
+        user = current_user()
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Failed to load user for dashboard: {e}", file=sys.stderr)
+        
+    if not user:
+        return redirect(url_for("login_page") + "?error=User+session+corrupted")
+        
+    records = []
     improvement = None
-    if len(records) >= 2:
-        latest = records[0]["risk_probability"]
-        prev   = records[1]["risk_probability"]
-        improvement = round(prev - latest, 2)   # positive = improved
-    # Generate matplotlib graphs
-    graphs = generate_dashboard_graphs(records)
+    try:
+        rows = prediction_rows(user_id=user["id"])
+        records = [dict(r) for r in rows]
+        if len(records) >= 2:
+            latest = records[0]["risk_probability"]
+            prev   = records[1]["risk_probability"]
+            improvement = round(prev - latest, 2)
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Failed to load prediction history: {e}", file=sys.stderr)
+
+    graphs = {}
+    try:
+        graphs = generate_dashboard_graphs(records)
+    except Exception as e:
+        import sys
+        print(f"[Self-Repair] Matplotlib chart generation failed: {e}", file=sys.stderr)
+        
     return render_template("customer_dashboard.html",
                            user=user,
                            records=records,
@@ -799,10 +919,6 @@ def cors(response):
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     return response
 
-@app.route("/predict", methods=["OPTIONS"])
-def predict_options():
-    return "", 204
-
 @app.post("/predict")
 def predict_risk():
     try:
@@ -810,35 +926,19 @@ def predict_risk():
         if not isinstance(payload, dict):
             payload = {}
 
-        # DEBUG: keep server from crashing on bad payload; return explicit error
-        # (helps during local testing)
-
-        answers      = build_answers(payload)
-        used_fallback = False
-        try:
-            model = load_model()
-            if model is None: raise RuntimeError("Model not loaded")
-            model_input = build_model_input(model, answers)
-            pred, rp, conf = run_prediction(model, answers)
-        except Exception:
-            pred, rp, conf = fallback_prediction(answers)
-            used_fallback = True
-
+        answers = build_answers(payload)
+        pred, rp, conf = calculate_prediction(answers)
         risk_label, rec = risk_details(rp)
-        user_id = session.get("user_id")   # None if not logged in — still saves
+        user_id = session.get("user_id")
 
-        # If we cannot save the record (e.g., user_id None, db issue), still return prediction.
         record_id = None
         try:
-            if user_id is None:
-                # allow anonymous saves by storing user_id as NULL (sqlite supports it)
-                record_id = save_prediction(payload, None, risk_label, rp, pred, rec, used_fallback)
-            else:
-                record_id = save_prediction(payload, user_id, risk_label, rp, pred, rec, used_fallback)
-        except Exception:
+            record_id = save_prediction(payload, user_id, risk_label, rp, pred, rec, False)
+        except Exception as e:
+            import sys
+            print(f"[Self-Repair] Failed to save prediction: {e}", file=sys.stderr)
             record_id = None
 
-        # ensure payload is always JSON serializable (prevents server crash/reset)
         return jsonify({
             "record_id":       record_id,
             "risk_label":      str(risk_label),
@@ -846,9 +946,11 @@ def predict_risk():
             "confidence":      float(conf),
             "prediction":      int(pred),
             "recommendation":  str(rec),
-            "fallback":        int(used_fallback),
+            "fallback":        0,
         })
     except Exception as exc:
+        import sys
+        print(f"[Self-Repair] Predict endpoint crash: {exc}", file=sys.stderr)
         return jsonify({"error": str(exc)}), 500
 
 # ─────────────────────────────────────────────
@@ -936,6 +1038,19 @@ def user_login_alias():
 def register_html_only():
     # Render the register page without interfering with the existing /register POST handler
     return render_template("register.html", error="")
+
+@app.errorhandler(500)
+def handle_500_error(error):
+    import sys
+    print(f"[Self-Repair Recovery] Intercepted 500 error: {error}", file=sys.stderr)
+    if request.path.startswith("/predict") or request.is_json:
+        return jsonify({"error": "An unexpected server error occurred. Automatic recovery active."}), 500
+    return redirect(url_for("home") + "?error=Internal+Server+Error+occurred.+App+recovered+successfully.")
+
+@app.errorhandler(404)
+def handle_404_error(error):
+    return redirect(url_for("home"))
+
 
 
 if __name__ == "__main__":

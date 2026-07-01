@@ -1,9 +1,5 @@
-# Flask API dependencies (Vercel / Render / Railway / Docker-Flask)
 flask
 gunicorn
-pandas
-numpy
-scikit-learn
 werkzeug
 matplotlib
 psycopg2-binary

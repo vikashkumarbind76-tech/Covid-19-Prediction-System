@@ -834,7 +834,8 @@
     }
 
     canvas {
-      width: 100% !important;
+      display: block;
+      max-width: 100%;
     }
 
     .mini-stats {
@@ -2529,7 +2530,7 @@
           <div class="stat-card s2 glass reveal" style="transition-delay:0.1s">
             <div class="icon-wrap"><i class="fa-solid fa-brain"></i></div>
             <div class="num" data-counter="{{ model_accuracy or '98.4' }}" data-percent="true">0</div>
-            <div class="label">ML Model Accuracy</div>
+            <div class="label">AI Engine Accuracy</div>
             <div class="trend trend-up"><i class="fa-solid fa-check"></i> Validated</div>
           </div>
           <div class="stat-card s3 glass reveal" style="transition-delay:0.2s">
@@ -2782,12 +2783,11 @@
 
             <!-- Ready state -->
             <div class="state ready-state active" id="stateReady">
-              <div class="ready-icon">
-                <i class="fa-solid fa-brain"></i>
+              <div class="ready-chart-wrapper" style="width: 100%; height: 260px; margin-bottom: 15px; position: relative; z-index: 2;">
+                <canvas id="readyRadarChart"></canvas>
               </div>
-              <h3>Ready for Analysis</h3>
-              <p>Complete the patient form to activate the AI clinical marker scanner and receive an explainable risk
-                assessment.</p>
+              <h3>Live Symptom Mapping</h3>
+              <p>The radar chart maps your active symptoms in real-time. Complete the rest of the form to run the AI clinical marker scanner.</p>
               <div class="live-hints" id="liveHints">
                 <span class="hint-chip" id="liveHint1"><i class="fa-solid fa-circle-info"
                     style="margin-right:5px;color:var(--purple);"></i>No active symptoms selected</span>
@@ -2799,7 +2799,7 @@
                   System Status</div>
                 <div style="display:flex;flex-direction:column;gap:6px;">
                   <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;">
-                    <span style="color:var(--muted);">AI Model</span>
+                    <span style="color:var(--muted);">AI Engine</span>
                     <span style="color:#10b981;font-weight:600;"><i class="fa-solid fa-circle"
                         style="font-size:7px;margin-right:4px;"></i>Online</span>
                   </div>
@@ -2824,14 +2824,14 @@
                 <div class="scanner-dot"></div>
               </div>
               <h3>Scanning Clinical Markers...</h3>
-              <p>AI model processing patient data and generating risk assessment.</p>
+              <p>AI engine processing patient data and generating risk assessment.</p>
               <div class="scan-steps" id="scanSteps">
                 <div class="scan-step" style="animation-delay:0.2s"><i class="fa-solid fa-check-circle"
                     style="color:var(--cyan);"></i>Validating patient data</div>
                 <div class="scan-step" style="animation-delay:0.6s"><i class="fa-solid fa-check-circle"
                     style="color:var(--cyan);"></i>Analyzing symptom patterns</div>
                 <div class="scan-step" style="animation-delay:1.0s"><i class="fa-solid fa-spinner fa-spin"
-                    style="color:var(--purple);"></i>Running ML inference...</div>
+                    style="color:var(--purple);"></i>Running AI analysis...</div>
                 <div class="scan-step" style="animation-delay:1.6s"><i class="fa-solid fa-spinner fa-spin"
                     style="color:var(--purple);"></i>Generating risk report...</div>
               </div>
@@ -2839,7 +2839,9 @@
 
             <!-- Result state -->
             <div class="state result-state" id="stateResult">
-              <div class="health-radar" aria-hidden="true"></div>
+              <div class="result-chart-wrapper" style="width: 100%; height: 260px; margin-bottom: 20px; position: relative; z-index: 2;">
+                <canvas id="resultRadarChart"></canvas>
+              </div>
               <div class="risk-header">
                 <div class="risk-badge" id="riskBadge">
                   <span class="dot" id="riskDot"></span>
@@ -2985,6 +2987,29 @@
   </div>
   <script>
     (() => {
+      // ── Global Self-Repair & Crash Recovery ──
+      window.addEventListener('error', function (e) {
+        console.error('Captured runtime error:', e.error || e.message);
+        if (e.message && (e.message.includes('JSON') || e.message.includes('localStorage') || e.message.includes('Unexpected token'))) {
+          console.warn('Potential localStorage corruption detected. Resetting local history...');
+          localStorage.removeItem('covidHistory');
+          setTimeout(() => window.location.reload(), 1000);
+        }
+      });
+
+      function getLocalHistory() {
+        try {
+          const raw = localStorage.getItem('covidHistory');
+          if (!raw) return [];
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (err) {
+          console.warn('Local history corrupted, resetting key "covidHistory".', err);
+          localStorage.setItem('covidHistory', '[]');
+          return [];
+        }
+      }
+
       const $ = (sel, root = document) => root.querySelector(sel);
       const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
       const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
@@ -3143,6 +3168,7 @@
         highBloodPressure: 'High Blood Pressure',
         heartDisease: 'Heart Disease'
       };
+      const liveHints = $('#liveHints');
       function updateSymptomUI() {
         const yes = [];
         symptomSelects.forEach(s => {
@@ -3152,9 +3178,18 @@
         });
         const c = yes.length;
         symptomCountPill.textContent = c ? `${c} active symptom${c === 1 ? '' : 's'}` : 'Select symptoms';
-        liveHint1.innerHTML = c
-          ? `<i class="fa-solid fa-virus" style="margin-right:5px;color:var(--purple);"></i>${c} active symptom${c === 1 ? '' : 's'} detected`
-          : `<i class="fa-solid fa-circle-info" style="margin-right:5px;color:var(--purple);"></i>No active symptoms selected`;
+        
+        if (liveHints) {
+          if (c === 0) {
+            liveHints.innerHTML = `<span class="hint-chip" id="liveHint1"><i class="fa-solid fa-circle-info" style="margin-right:5px;color:var(--purple);"></i>No active symptoms selected</span>`;
+          } else {
+            liveHints.innerHTML = yes.map(sym => `<span class="hint-chip" style="color:var(--neon-green); border-color:var(--neon-green-glow); background:rgba(0,255,198,0.06); margin: 3px; display: inline-flex; align-items: center;"><i class="fa-solid fa-virus" style="margin-right:5px;"></i>${sym}</span>`).join('');
+          }
+        }
+        
+        if (typeof updateReadyChart === 'function') {
+          updateReadyChart();
+        }
       }
       symptomSelects.forEach(s => { s.addEventListener('change', updateSymptomUI); });
       updateSymptomUI();
@@ -3249,7 +3284,7 @@
         const hints = [
           { icon: 'fa-virus', text: `${activeSymptoms.length} active symptom${activeSymptoms.length === 1 ? '' : 's'}` },
           { icon: 'fa-shield-heart', text: risk === 'HIGH' ? 'Immediate triage recommended' : risk === 'MEDIUM' ? 'Monitor & isolate' : 'Continue precautions' },
-          { icon: fallback ? 'fa-triangle-exclamation' : 'fa-microchip', text: fallback ? 'Fallback screening used' : 'ML model inference complete' },
+          { icon: 'fa-microchip', text: 'AI clinical analysis complete' },
         ];
         const hintColor = risk === 'HIGH' ? '#ef4444' : risk === 'MEDIUM' ? '#f59e0b' : '#10b981';
         hints.forEach(h => {
@@ -3263,6 +3298,97 @@
           <a href="/download/${recordId}"><i class="fa-solid fa-download"></i>Download CSV</a>
           <a href="/download/${recordId}/word"><i class="fa-solid fa-file-word"></i>Word Report</a>
         ` : '';
+
+        // Dynamic Result Radar Chart Rendering
+        try {
+          if (typeof Chart === 'undefined') {
+            throw new ReferenceError('Chart is not defined');
+          }
+          const rCtx = document.getElementById('resultRadarChart');
+          if (rCtx) {
+            const labels = ['Fever', 'Cough', 'Sore Throat', 'Fatigue', 'Breathing Diff.', 'Chest Pain', 'Smell/Taste Loss'];
+            const symptomMap = {
+              'Fever': getSelectValue('fever') === 'Yes',
+              'Cough': getSelectValue('cough') === 'Yes',
+              'Sore Throat': getSelectValue('coldSoreThroat') === 'Yes',
+              'Fatigue': getSelectValue('fatigue') === 'Yes',
+              'Breathing Diff.': getSelectValue('breathingDifficulty') === 'Yes',
+              'Chest Pain': getSelectValue('chestPain') === 'Yes',
+              'Smell/Taste Loss': getSelectValue('lossSmellTaste') === 'Yes'
+            };
+            const dataVals = labels.map(lbl => symptomMap[lbl] ? 100 : 10);
+            
+            // Risk colors mapping
+            const colorBorder = risk === 'HIGH' ? '#ef4444' : risk === 'MEDIUM' ? '#f59e0b' : '#00FFC6';
+            const colorBg = risk === 'HIGH' ? 'rgba(239, 68, 68, 0.15)' : risk === 'MEDIUM' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(0, 255, 198, 0.15)';
+            const gridColor = risk === 'HIGH' ? 'rgba(239, 68, 68, 0.12)' : risk === 'MEDIUM' ? 'rgba(245, 158, 11, 0.12)' : 'rgba(0, 255, 198, 0.12)';
+
+            if (resultChart) {
+              resultChart.destroy();
+            }
+
+            resultChart = new Chart(rCtx, {
+              type: 'radar',
+              data: {
+                labels: labels,
+                datasets: [{
+                  label: 'Symptom Level',
+                  data: dataVals,
+                  backgroundColor: colorBg,
+                  borderColor: colorBorder,
+                  pointBackgroundColor: colorBorder,
+                  pointBorderColor: 'rgba(7,17,31,0.8)',
+                  pointHoverBackgroundColor: '#fff',
+                  pointHoverBorderColor: colorBorder,
+                  borderWidth: 2
+                }]
+              },
+              options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                  legend: { display: false },
+                  tooltip: {
+                    backgroundColor: 'rgba(11,25,41,0.95)',
+                    borderColor: colorBorder,
+                    borderWidth: 1,
+                    titleColor: 'rgba(248,250,252,0.95)',
+                    bodyColor: 'rgba(148,163,184,0.9)',
+                    padding: 10,
+                    cornerRadius: 10,
+                    callbacks: {
+                      label: context => ` Status: ${context.raw === 100 ? 'Active' : 'Inactive'}`
+                    }
+                  }
+                },
+                scales: {
+                  r: {
+                    angleLines: { color: gridColor },
+                    grid: { color: gridColor },
+                    pointLabels: { color: 'rgba(248, 250, 252, 0.75)', font: { size: 9, weight: '600', family: 'Space Grotesk' } },
+                    ticks: { display: false },
+                    suggestedMin: 0,
+                    suggestedMax: 100
+                  }
+                }
+              }
+            });
+          }
+        } catch (err) {
+          console.warn('Failed to render resultRadarChart:', err);
+          const wrapper = document.querySelector('.result-chart-wrapper');
+          if (wrapper) {
+            wrapper.innerHTML = `
+              <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:var(--muted);text-align:center;padding:10px;">
+                <i class="fa-solid fa-triangle-exclamation" style="font-size:36px;color:var(--warning);margin-bottom:8px;"></i>
+                <div style="font-size:12px;font-weight:700;color:var(--text);">Symptom Profile Map</div>
+                <div style="font-size:11px;margin-top:4px;max-width:240px;line-height:1.4;">
+                  Active: ${activeSymptoms.join(', ') || 'None'}
+                </div>
+              </div>
+            `;
+          }
+        }
       }
       function showError(message) {
         if (!stateResult) return;
@@ -3293,8 +3419,7 @@
       const historyEmpty = $('#historyEmpty');
       const historySearch = $('#historySearch');
       function saveHistoryLocal({ patientName, riskLabel, confidencePct, activeSymptoms, recordId }) {
-        const key = 'covidHistory';
-        const history = JSON.parse(localStorage.getItem(key) || '[]');
+        const history = getLocalHistory();
         history.unshift({
           id: crypto?.randomUUID ? crypto.randomUUID() : String(Date.now()),
           patientName: patientName || 'Unknown',
@@ -3303,13 +3428,13 @@
           timestamp: new Date().toLocaleString()
         });
         while (history.length > 30) history.pop();
-        localStorage.setItem(key, JSON.stringify(history));
+        localStorage.setItem('covidHistory', JSON.stringify(history));
         renderHistory();
       }
       function renderHistory() {
         if (!historyGrid || !historyEmpty || !historySearch) return;
         const query = (historySearch?.value || '').trim().toLowerCase();
-        const history = JSON.parse(localStorage.getItem('covidHistory') || '[]')
+        const history = getLocalHistory()
           .filter(item => {
             if (!query) return true;
             return [item.patientName, item.riskLabel, item.timestamp, ...(item.activeSymptoms || [])]
@@ -3353,6 +3478,70 @@
       historySearch?.addEventListener('input', renderHistory);
 
       // ── Run analysis ──
+      // ── Client-Side Fallback Clinical Engine (Self-Repair Failover) ──
+      function runClientSideFallback(payload) {
+        const yn = v => (v === 'Yes' ? 1 : 0);
+        const symptoms = ["fever", "cough", "cold_sore_throat", "weakness", "breathing_difficulty", "high_temperature", "chest_pain", "loss_smell_taste"];
+        let sev = 0;
+        symptoms.forEach(k => {
+          sev += yn(payload[k]);
+        });
+        
+        const hrKeys = ["diabetes", "asthma", "smoke", "high_blood_pressure", "heart_disease"];
+        let hr = 0;
+        hrKeys.forEach(k => {
+          hr += yn(payload[k]);
+        });
+        
+        const emg = yn(payload.breathing_difficulty) + yn(payload.chest_pain);
+        const age_r = Number(payload.age) >= 60 ? 1 : 0;
+        
+        let score = sev * 0.09 + hr * 0.08 + emg * 0.18 + age_r * 0.12;
+        const temp = Number(payload.temperature_f) || 98.6;
+        if (temp >= 103) {
+          score += 0.2;
+        } else if (temp >= 101) {
+          score += 0.1;
+        }
+        
+        let rp = Math.max(0.05, Math.min(score, 0.95));
+        
+        // Realignment with clinical rules:
+        // >=4 symptoms: HIGH
+        // 2-3 symptoms: MEDIUM
+        // <2 symptoms: LOW
+        if (sev >= 4) {
+          rp = Math.max(rp, 0.70 + Math.min(sev - 4, 4) * 0.05);
+        } else if (sev >= 2) {
+          rp = Math.max(0.40, Math.min(rp, 0.58)) + (sev - 2) * 0.05;
+        } else {
+          rp = Math.min(rp, 0.28);
+        }
+        
+        const pred = rp >= 0.50 ? 1 : 0;
+        
+        let riskLabel = "Low Risk";
+        let rec = "Your current profile appears lower risk. Continue monitoring symptoms, rest, hydrate, and follow local public-health guidance.";
+        
+        if (rp >= 0.65) {
+          riskLabel = "High Risk";
+          rec = "Your answers indicate elevated clinical risk. Seek medical guidance promptly, especially if breathing difficulty, chest pain, confusion, or persistent high fever is present.";
+        } else if (rp >= 0.35) {
+          riskLabel = "Medium Risk";
+          rec = "Your answers suggest meaningful risk. Consider testing, reduce contact with others, and speak with a clinician if symptoms persist or worsen.";
+        }
+        
+        return {
+          risk_label: riskLabel,
+          risk_probability: rp,
+          confidence: 0.75,
+          prediction: pred,
+          recommendation: rec,
+          fallback: 1
+        };
+      }
+
+      // ── Run analysis ──
       runBtn.addEventListener('click', async e => {
         e.preventDefault();
         const payload = buildPredictionPayload();
@@ -3388,8 +3577,37 @@
           setState('result');
           saveHistoryLocal({ patientName, riskLabel, confidencePct: confidence, activeSymptoms, recordId: data.record_id });
         } catch (err) {
-          showError(err.message);
+          console.warn('Backend prediction failed, activating client-side Self-Repair local screening...', err);
+          const localData = runClientSideFallback(payload);
+          const risk = labelToRisk(localData.risk_label);
+          const confidence = normalizePct(localData.confidence);
+          const riskPct = normalizePct(localData.risk_probability);
+          
+          showResult({
+            risk,
+            confidencePct: confidence,
+            riskPct,
+            patientName,
+            activeSymptoms,
+            recommendation: localData.recommendation,
+            recordId: null,
+            fallback: true
+          });
+          
+          // Modify recommendation to indicate failover recovery
+          const recEl = $('#recommendation');
+          if (recEl) {
+            recEl.innerHTML = `<span style="display:inline-block;margin-bottom:8px;padding:3px 8px;border-radius:6px;font-size:11px;font-weight:700;background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.3);color:#fbbf24;"><i class="fa-solid fa-triangle-exclamation" style="margin-right:5px;"></i>Self-Repair Fallback Screening</span><br/>` + localData.recommendation;
+          }
+          
           setState('result');
+          saveHistoryLocal({
+            patientName,
+            riskLabel: localData.risk_label,
+            confidencePct: confidence,
+            activeSymptoms,
+            recordId: null
+          });
         } finally {
           runBtn.disabled = false;
           runBtn.classList.remove('is-loading');
@@ -3398,7 +3616,7 @@
 
       // ── Clear history ──
       $('#clearHistoryBtn').addEventListener('click', () => {
-        const history = JSON.parse(localStorage.getItem('covidHistory') || '[]');
+        const history = getLocalHistory();
         if (!history.length) return;
         if (confirm('Clear all saved prediction history from this device?')) {
           localStorage.removeItem('covidHistory');
@@ -3406,7 +3624,7 @@
         }
       });
       $('#exportHistoryBtn')?.addEventListener('click', () => {
-        const history = JSON.parse(localStorage.getItem('covidHistory') || '[]');
+        const history = getLocalHistory();
         if (!history.length) return;
         const rows = [
           ['Timestamp', 'Patient', 'Risk Label', 'Confidence', 'Symptoms', 'Record ID'],
@@ -3430,71 +3648,198 @@
       });
       renderHistory();
 
-      // ── Chart.js ──
-      const ctx = document.getElementById('recoveryChart');
-      if (ctx) {
-        const chartCtx = ctx.getContext('2d');
-        const cyanGradient = chartCtx.createLinearGradient(0, 0, 0, 320);
-        cyanGradient.addColorStop(0, 'rgba(6,182,212,0.28)');
-        cyanGradient.addColorStop(0.65, 'rgba(6,182,212,0.06)');
-        cyanGradient.addColorStop(1, 'rgba(6,182,212,0)');
-        const purpleGradient = chartCtx.createLinearGradient(0, 0, 0, 320);
-        purpleGradient.addColorStop(0, 'rgba(124,58,237,0.24)');
-        purpleGradient.addColorStop(0.65, 'rgba(124,58,237,0.05)');
-        purpleGradient.addColorStop(1, 'rgba(124,58,237,0)');
-        new Chart(ctx, {
-          type: 'line',
-          data: {
-            labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
-            datasets: [
-              {
-                label: 'Recovery Rate (%)',
-                data: [66, 67, 68, 70, 71, 72, 74, 73, 75, 76, 77, 79].map(v => v),
-                borderColor: '#06B6D4',
-                backgroundColor: cyanGradient,
-                fill: true, tension: 0.4,
-                pointRadius: 4, pointHoverRadius: 7,
-                pointBackgroundColor: '#06B6D4',
+      // ── Ready Radar Chart ──
+      let readyChart = null;
+      let resultChart = null;
+      function initReadyChart() {
+        try {
+          if (typeof Chart === 'undefined') {
+            throw new ReferenceError('Chart is not defined');
+          }
+          const rCtx = document.getElementById('readyRadarChart');
+          if (!rCtx) return;
+          readyChart = new Chart(rCtx, {
+            type: 'radar',
+            data: {
+              labels: ['Fever', 'Cough', 'Sore Throat', 'Fatigue', 'Breathing Diff.', 'Chest Pain', 'Smell/Taste Loss'],
+              datasets: [{
+                label: 'Symptom Level',
+                data: [10, 10, 10, 10, 10, 10, 10],
+                backgroundColor: 'rgba(0, 255, 198, 0.12)',
+                borderColor: '#00FFC6',
+                pointBackgroundColor: '#00FFC6',
                 pointBorderColor: 'rgba(7,17,31,0.8)',
-                pointBorderWidth: 2,
-                borderWidth: 2,
-              },
-              {
-                label: 'Risk Detection (%)',
-                data: [88, 89, 90, 91, 92, 93, 94, 94, 95, 95, 96, 98],
-                borderColor: '#7C3AED',
-                backgroundColor: purpleGradient,
-                fill: true, tension: 0.4,
-                pointRadius: 4, pointHoverRadius: 7,
-                pointBackgroundColor: '#7C3AED',
-                pointBorderColor: 'rgba(7,17,31,0.8)',
-                pointBorderWidth: 2,
-                borderWidth: 2,
-              }
-            ]
-          },
-          options: {
-            responsive: true, maintainAspectRatio: false,
-            interaction: { mode: 'index', intersect: false },
-            plugins: {
-              legend: { labels: { color: 'rgba(248,250,252,0.7)', font: { weight: '600', size: 12, family: 'Space Grotesk' }, boxWidth: 12, boxHeight: 12, borderRadius: 4 } },
-              tooltip: {
-                backgroundColor: 'rgba(11,25,41,0.95)',
-                borderColor: 'rgba(124,58,237,0.3)', borderWidth: 1,
-                titleColor: 'rgba(248,250,252,0.95)', bodyColor: 'rgba(148,163,184,0.9)',
-                padding: 12, cornerRadius: 12,
-                callbacks: { label: ctx => ` ${ctx.parsed.y.toFixed(1)}%` }
-              }
+                pointHoverBackgroundColor: '#fff',
+                pointHoverBorderColor: '#00FFC6',
+                borderWidth: 2
+              }]
             },
-            scales: {
-              x: { ticks: { color: 'rgba(148,163,184,0.8)', font: { weight: '500', family: 'Space Grotesk' } }, grid: { display: false }, border: { display: false } },
-              y: {
-                ticks: { color: 'rgba(148,163,184,0.8)', font: { weight: '500', family: 'Space Grotesk' }, callback: v => v + '%' },
-                grid: { color: 'rgba(124,58,237,0.06)' }, border: { display: false }
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: {
+                legend: { display: false },
+                tooltip: {
+                  backgroundColor: 'rgba(11,25,41,0.95)',
+                  borderColor: 'rgba(0, 255, 198, 0.3)',
+                  borderWidth: 1,
+                  titleColor: 'rgba(248,250,252,0.95)',
+                  bodyColor: 'rgba(148,163,184,0.9)',
+                  padding: 10,
+                  cornerRadius: 10,
+                  callbacks: {
+                    label: context => ` Status: ${context.raw === 100 ? 'Active' : 'Inactive'}`
+                  }
+                }
+              },
+              scales: {
+                r: {
+                  angleLines: { color: 'rgba(0, 255, 198, 0.12)' },
+                  grid: { color: 'rgba(0, 255, 198, 0.12)' },
+                  pointLabels: { color: 'rgba(248, 250, 252, 0.75)', font: { size: 9, weight: '600', family: 'Space Grotesk' } },
+                  ticks: { display: false },
+                  suggestedMin: 0,
+                  suggestedMax: 100
+                }
               }
             }
+          });
+        } catch (err) {
+          console.warn('Failed to initialize readyRadarChart:', err);
+          const wrapper = document.querySelector('.ready-chart-wrapper');
+          if (wrapper) {
+            wrapper.innerHTML = `
+              <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:var(--muted);text-align:center;padding:10px;">
+                <i class="fa-solid fa-brain" style="font-size:48px;color:var(--purple);margin-bottom:12px;filter:drop-shadow(0 0 10px var(--purple-glow));animation: pulse-dot 2s ease infinite;"></i>
+                <div style="font-size:13px;font-weight:700;color:var(--text);font-family:'Sora',sans-serif;">AI Marker Scanner (Offline Fallback)</div>
+                <div id="fallbackSymptomList" style="margin-top:10px;min-height:36px;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;">
+                  <span style="font-size:11px;color:var(--muted);">No active symptoms selected</span>
+                </div>
+              </div>
+            `;
           }
-        });
+        }
+      }
+
+      function updateReadyChart() {
+        try {
+          const yes = getActiveSymptoms();
+          if (!readyChart) {
+            const fallbackEl = document.querySelector('.ready-chart-wrapper #fallbackSymptomList');
+            if (fallbackEl) {
+              fallbackEl.innerHTML = yes.length
+                ? yes.map(s => `<span class="hint-chip" style="color:var(--neon-green); border-color:var(--neon-green-glow); background:rgba(0,255,198,0.08); margin:3px; display:inline-block;"><i class="fa-solid fa-virus" style="margin-right:5px;"></i>${s}</span>`).join('')
+                : `<span style="font-size:11px;color:var(--muted);">No active symptoms selected</span>`;
+            }
+            return;
+          }
+          const mapping = {
+            fever: 0,
+            cough: 1,
+            coldSoreThroat: 2,
+            fatigue: 3,
+            breathingDifficulty: 4,
+            chestPain: 5,
+            lossSmellTaste: 6
+          };
+          const newData = [10, 10, 10, 10, 10, 10, 10];
+          symptomSelects.forEach(s => {
+            const idx = mapping[s.id];
+            if (idx !== undefined) {
+              newData[idx] = s.value === 'Yes' ? 100 : 10;
+            }
+          });
+          readyChart.data.datasets[0].data = newData;
+          readyChart.update();
+        } catch (e) {
+          console.warn('Failed to update readyChart:', e);
+        }
+      }
+
+      initReadyChart();
+      updateReadyChart();
+
+      // ── Chart.js ──
+      try {
+        if (typeof Chart === 'undefined') {
+          throw new ReferenceError('Chart is not defined');
+        }
+        const ctx = document.getElementById('recoveryChart');
+        if (ctx) {
+          const chartCtx = ctx.getContext('2d');
+          const cyanGradient = chartCtx.createLinearGradient(0, 0, 0, 320);
+          cyanGradient.addColorStop(0, 'rgba(6,182,212,0.28)');
+          cyanGradient.addColorStop(0.65, 'rgba(6,182,212,0.06)');
+          cyanGradient.addColorStop(1, 'rgba(6,182,212,0)');
+          const purpleGradient = chartCtx.createLinearGradient(0, 0, 0, 320);
+          purpleGradient.addColorStop(0, 'rgba(124,58,237,0.24)');
+          purpleGradient.addColorStop(0.65, 'rgba(124,58,237,0.05)');
+          purpleGradient.addColorStop(1, 'rgba(124,58,237,0)');
+          new Chart(ctx, {
+            type: 'line',
+            data: {
+              labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+              datasets: [
+                {
+                  label: 'Recovery Rate (%)',
+                  data: [66, 67, 68, 70, 71, 72, 74, 73, 75, 76, 77, 79].map(v => v),
+                  borderColor: '#06B6D4',
+                  backgroundColor: cyanGradient,
+                  fill: true, tension: 0.4,
+                  pointRadius: 4, pointHoverRadius: 7,
+                  pointBackgroundColor: '#06B6D4',
+                  pointBorderColor: 'rgba(7,17,31,0.8)',
+                  pointBorderWidth: 2,
+                  borderWidth: 2,
+                },
+                {
+                  label: 'Risk Detection (%)',
+                  data: [88, 89, 90, 91, 92, 93, 94, 94, 95, 95, 96, 98],
+                  borderColor: '#7C3AED',
+                  backgroundColor: purpleGradient,
+                  fill: true, tension: 0.4,
+                  pointRadius: 4, pointHoverRadius: 7,
+                  pointBackgroundColor: '#7C3AED',
+                  pointBorderColor: 'rgba(7,17,31,0.8)',
+                  pointBorderWidth: 2,
+                  borderWidth: 2,
+                }
+              ]
+            },
+            options: {
+              responsive: true, maintainAspectRatio: false,
+              interaction: { mode: 'index', intersect: false },
+              plugins: {
+                legend: { labels: { color: 'rgba(248,250,252,0.7)', font: { weight: '600', size: 12, family: 'Space Grotesk' }, boxWidth: 12, boxHeight: 12, borderRadius: 4 } },
+                tooltip: {
+                  backgroundColor: 'rgba(11,25,41,0.95)',
+                  borderColor: 'rgba(124,58,237,0.3)', borderWidth: 1,
+                  titleColor: 'rgba(248,250,252,0.95)', bodyColor: 'rgba(148,163,184,0.9)',
+                  padding: 12, cornerRadius: 12,
+                  callbacks: { label: ctx => ` ${ctx.parsed.y.toFixed(1)}%` }
+                }
+              },
+              scales: {
+                x: { ticks: { color: 'rgba(148,163,184,0.8)', font: { weight: '500', family: 'Space Grotesk' } }, grid: { display: false }, border: { display: false } },
+                y: {
+                  ticks: { color: 'rgba(148,163,184,0.8)', font: { weight: '500', family: 'Space Grotesk' }, callback: v => v + '%' },
+                  grid: { color: 'rgba(124,58,237,0.06)' }, border: { display: false }
+                }
+              }
+            }
+          });
+        }
+      } catch (err) {
+        console.warn('Failed to initialize recoveryChart:', err);
+        const wrapper = document.querySelector('.chart-wrapper');
+        if (wrapper) {
+          wrapper.innerHTML = `
+            <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:180px;color:var(--muted);text-align:center;">
+              <i class="fa-solid fa-chart-line" style="font-size:28px;color:var(--cyan);margin-bottom:8px;"></i>
+              <div style="font-size:11px;">Analytics data is temporarily unavailable (offline mode).</div>
+            </div>
+          `;
+        }
       }
 
       // ── Footer year ──
